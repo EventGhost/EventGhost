@@ -1,4 +1,5 @@
 
+import ast
 import threading
 import socket
 import traceback
@@ -40,52 +41,57 @@ def shutdown():
     return True
 
 
-def process_data(command):
+# The only commands another instance may send. Everything else is refused, and
+# the arguments are read as plain data. Nothing that arrives here is executed.
+COMMANDS = (
+    'eg.PluginInstall.Import',
+    'eg.TriggerEvent',
+    'eg.document.HideFrame',
+    'eg.document.IsDirty',
+    'eg.document.Open',
+    'eg.document.Save',
+    'eg.document.SetIsDirty',
+    'eg.document.ShowFrame',
+    'shutdown',
+)
+
+
+def get_command(name):
+    if name not in COMMANDS:
+        raise SocketCommandError('Command not allowed: ' + name)
+    if name == 'shutdown':
+        return shutdown
+    command = eg
+    for attribute in name.split('.')[1:]:
+        command = getattr(command, attribute)
+    return command
+
+
+def parse_data(data):
     try:
-        command, data = command.split(',', 1)
-    except ValueError:
-        data = '()'
+        res = ast.literal_eval(data)
+    except (ValueError, SyntaxError, TypeError, MemoryError, RuntimeError):
+        raise SocketDataError('Data malformed: ' + data)
+    if not isinstance(res, tuple):
+        raise SocketDataError('Data not allowed: ' + data)
+    return res
 
-    eg.PrintDebugNotice('Command: {0}, Parameters: {1}'.format(command, data))
-    command = command.strip()
-    data = data.strip()
+
+def process_data(message):
+    """
+    Run a command from COMMANDS. Raises SocketException if the message is not
+    valid; the connection must be closed then, because the sender is not
+    EventGhost (it can be a web page that sends an HTTP request to this port).
+    """
+    name, _, data = message.partition(',')
+    command = get_command(name.strip())
+    args = parse_data(data.strip() or '()')
 
     try:
-        if '=' in command:
-            raise SocketCommandError('Command not allowed: ' + command)
-
-        if (
-            (not data.startswith('dict') and '=' in data) or
-            (data[0] not in ('(', '[', '{') and not data.startswith('dict'))
-        ):
-            raise SocketDataError('Data not allowed: ' + data)
-
-        try:
-            command = eval(command.split('(', 1)[0])
-            if isinstance(command, (str, unicode)):
-                raise SocketCommandError('Command does not exist: ' + command)
-        except (SyntaxError, NameError):
-            raise SocketDataError('Command malformed: ' + command)
-        try:
-            data = eval(data)
-        except SyntaxError:
-            raise SocketDataError('Data malformed: ' + str(data))
-
-        if not isinstance(data, (dict, list, tuple)):
-            raise SocketDataError('Data malformed: ' + str(data))
-
-    except SocketException:
+        return command(*args)
+    except Exception:
         eg.PrintDebugNotice(traceback.format_exc())
-
-    else:
-        try:
-            if isinstance(data, dict):
-                return command(**data)
-            elif isinstance(data, (tuple, list)):
-                return command(*data)
-        except:
-            eg.PrintDebugNotice(traceback.format_exc())
-            return None
+        return None
 
 
 def send_message(message):
@@ -119,8 +125,8 @@ def send_message(message):
             sock.sendall('closecon\r')
 
             try:
-                res = eval(response)
-            except:
+                res = ast.literal_eval(response)
+            except (ValueError, SyntaxError):
                 res = response
 
     except socket.timeout:
@@ -213,6 +219,10 @@ class Client(threading.Thread):
                             self.event.set()
                         else:
                             self.Send(process_data(command))
+                except SocketException as err:
+                    eg.PrintDebugNotice(str(err))
+                    self.event.set()
+
                 except socket.timeout():
                     self.timeout_clicks += 1
                     if self.timeout_clicks == 600 or self.event.isSet():

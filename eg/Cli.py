@@ -104,12 +104,7 @@ def restart():
 
 def send_message(msg, *msg_args):
 
-    res = LoopbackSocket.send_message('%s, %s' % (msg, str(msg_args)))
-
-    try:
-        return eval(res)
-    except:
-        return res
+    return LoopbackSocket.send_message('%s, %s' % (msg, str(msg_args)))
 
 
 if args.isMain:
